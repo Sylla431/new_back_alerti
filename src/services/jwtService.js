@@ -1,8 +1,15 @@
 var jwt = require('jsonwebtoken');
 var env = require('../config/env');
 
+function getSecret() {
+  if (!env.jwtSecret) {
+    throw new Error('JWT_SECRET non configurée : définissez la variable d\'environnement JWT_SECRET');
+  }
+  return env.jwtSecret;
+}
+
 function getSigningKey() {
-  var secret = env.jwtSecret || 'A0A1A2A3A4A5A6A7A8A9B0B1B2B3B4B5B6B7B8B9C0C1C2C3';
+  var secret = getSecret();
   try {
     return Buffer.from(secret, 'base64');
   } catch (error) {
@@ -27,9 +34,8 @@ function extractSubjectLoose(token) {
   try {
     return extractSubject(token);
   } catch (error) {
-    // Compatibilité avec l'ancien extractUsername Java (clé brute)
-    var secret = env.jwtSecret || 'A0A1A2A3A4A5A6A7A8A9B0B1B2B3B4B5B6B7B8B9C0C1C2C3';
-    var decoded = jwt.verify(token, secret, { algorithms: ['HS256'] });
+    // Compatibilité avec l'ancien extractUsername Java (clé brute, non décodée base64)
+    var decoded = jwt.verify(token, getSecret(), { algorithms: ['HS256'] });
     return decoded.sub || decoded.subject;
   }
 }
