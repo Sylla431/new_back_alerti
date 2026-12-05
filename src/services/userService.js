@@ -1,7 +1,16 @@
 var supabaseService = require('./supabaseService');
 
+// Rôle attribué à toute inscription publique. Le rôle "admin" ne s'attribue
+// jamais via l'API : il se pose à la main dans la table users de Supabase.
+var DEFAULT_ROLE = 'Citoyen';
+var ADMIN_ROLE = 'admin';
+
 function getClient() {
   return supabaseService.getClient();
+}
+
+function isAdmin(user) {
+  return Boolean(user && user.role && String(user.role).trim().toLowerCase() === ADMIN_ROLE);
 }
 
 function normalizePhone(phone) {
@@ -40,7 +49,9 @@ async function saveUser(user) {
     password: user.password,
     nom: user.nom || null,
     prenom: user.prenom || null,
-    role: user.role || null,
+    // Ne jamais reprendre le rôle envoyé par le client : sinon n'importe qui
+    // pourrait s'inscrire avec "role": "admin".
+    role: DEFAULT_ROLE,
     localite: user.localite || null,
     num_tel: normalizePhone(user.num_tel)
   };
@@ -74,6 +85,7 @@ async function updatePasswordByNumTel(numTel, newPassword) {
 module.exports = {
   normalizePhone: normalizePhone,
   sanitizeUser: sanitizeUser,
+  isAdmin: isAdmin,
   findByEmail: findByEmail,
   findByNumTel: findByNumTel,
   saveUser: saveUser,
