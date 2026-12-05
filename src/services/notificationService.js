@@ -44,7 +44,76 @@ async function getFcmTokensForLocalite(localite) {
     .filter(Boolean);
 }
 
+// Erreurs FCM qui signifient que le token ne recevra plus jamais rien
+// (app désinstallée, token remplacé, token d'un autre projet Firebase).
+// Les erreurs passagères (quota, serveur FCM indisponible...) ne comptent pas.
+function isDeadTokenResult(result) {
+  if (!result || result.success) return false;
+  var error = result.data && result.data.error;
+  if (!error) return false;
+
+  var details = Array.isArray(error.details) ? error.details : [];
+  var errorCodes = details.map(function(d) { return d && d.errorCode; });
+  if (errorCodes.indexOf('UNREGISTERED') !== -1) return true;
+  if (errorCodes.indexOf('SENDER_ID_MISMATCH') !== -1) return true;
+
+  // INVALID_ARGUMENT peut aussi venir d'un payload mal formé : on ne désactive
+  // que si FCM désigne explicitement le token comme fautif.
+  if (error.status === 'INVALID_ARGUMENT') {
+    return details.some(function(d) {
+      return Array.isArray(d && d.fieldViolations) && d.fieldViolations.some(function(v) {
+        return v && v.field === 'message.token';
+      });
+    });
+  }
+  return false;
+}
+
+// Associe chaque résultat à son token. La passerelle et sendDirectFcm traitent
+// les tokens dans l'ordre et renvoient un résultat par token, mais tronquent le
+// token à 10 caractères : on vérifie ce préfixe avant de faire confiance à l'index.
+function findDeadTokens(tokens, sendResult) {
+  var results = sendResult && Array.isArray(sendResult.results) ? sendResult.results : [];
+  if (results.length !== tokens.length) return [];
+
+  var dead = [];
+  for (var i = 0; i < tokens.length; i += 1) {
+    var prefix = String(results[i].token || '').replace(/\.\.\.$/, '');
+    if (!prefix || String(tokens[i]).indexOf(prefix) !== 0) return [];
+    if (isDeadTokenResult(results[i])) dead.push(tokens[i]);
+  }
+  return dead;
+}
+
+async function deactivateTokens(tokens) {
+  if (!tokens.length || !supabaseConfig.isSupabaseConfigured()) return 0;
+  var response = await getClient()
+    .from('fcm_tokens')
+    .update({ is_active: false, updated_at: new Date().toISOString() })
+    .in('fcm_token', tokens)
+    .select('id');
+  if (response.error) throw response.error;
+  return (response.data || []).length;
+}
+
+// Envoie le push, puis désactive dans fcm_tokens les tokens que FCM déclare morts,
+// pour que les envois suivants n'aillent qu'aux téléphones joignables.
+// L'app remet is_active = true quand elle réenregistre un token
+// (upsert_fcm_token_simple), donc une désactivation n'est jamais définitive.
 async function sendViaGateway(payload) {
+  var result = await deliver(payload);
+  var tokens = payload.tokens || (payload.token ? [payload.token] : []);
+
+  try {
+    var deactivated = await deactivateTokens(findDeadTokens(tokens, result));
+    if (result && typeof result === 'object') result.deactivatedTokens = deactivated;
+  } catch (error) {
+    console.error('Désactivation des tokens FCM morts impossible:', error.message);
+  }
+  return result;
+}
+
+async function deliver(payload) {
   if (!env.fcmGatewayUrl) {
     return sendDirectFcm(payload);
   }
@@ -210,5 +279,7 @@ module.exports = {
   sendSosConfirmationToUser: sendSosConfirmationToUser,
   sendCriticalSosAlert: sendCriticalSosAlert,
   sendTestPush: sendTestPush,
-  sendViaGateway: sendViaGateway
+  sendViaGateway: sendViaGateway,
+  isDeadTokenResult: isDeadTokenResult,
+  findDeadTokens: findDeadTokens
 };
